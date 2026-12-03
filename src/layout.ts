@@ -1,6 +1,46 @@
 import { escapeHtml } from "./sanitize.ts";
 
 export const SITE_ORIGIN = "https://www.practiceos.info";
+export const PRO_ORIGIN = "https://practiceos.pro";
+
+const PRO_HOSTS = new Set(["practiceos.pro", "www.practiceos.pro"]);
+const INFO_HOSTS = new Set(["practiceos.info", "www.practiceos.info"]);
+const PUBLIC_ORIGINS = new Set<string>([SITE_ORIGIN, PRO_ORIGIN]);
+
+/** First value of a Host or X-Forwarded-Host header, without port or a trailing dot. */
+function normalizeHost(value: string | null): string {
+  if (!value) return "";
+  const first = value.split(",")[0]?.trim().toLowerCase() ?? "";
+  const bare = first.endsWith(".") ? first.slice(0, -1) : first;
+  const colon = bare.lastIndexOf(":");
+  if (colon > -1 && /^\d+$/.test(bare.slice(colon + 1))) return bare.slice(0, colon);
+  return bare;
+}
+
+export function isOwnedHost(host: string): boolean {
+  const normalized = normalizeHost(host);
+  return PRO_HOSTS.has(normalized) || INFO_HOSTS.has(normalized);
+}
+
+/**
+ * Public origin for canonical, Open Graph, JSON-LD, and sitemap URLs.
+ * practiceos.pro and www.practiceos.pro map to https://practiceos.pro.
+ * X-Forwarded-Host wins only when it is one of those hosts (Vercel rewrites).
+ * Any other host, including a spoofed forwarded host, stays on www.practiceos.info.
+ */
+export function publicOrigin(request: Request): string {
+  if (PRO_HOSTS.has(normalizeHost(request.headers.get("x-forwarded-host")))) return PRO_ORIGIN;
+  const hostHeader = request.headers.get("host");
+  if (PRO_HOSTS.has(normalizeHost(hostHeader))) return PRO_ORIGIN;
+  if (!hostHeader) {
+    try {
+      if (PRO_HOSTS.has(normalizeHost(new URL(request.url).host))) return PRO_ORIGIN;
+    } catch {
+      // A malformed request URL still has a safe default origin.
+    }
+  }
+  return SITE_ORIGIN;
+}
 
 const NAV_LOGO = `<svg width="28" height="28" viewBox="0 0 100 100" fill="none" aria-hidden="true">
           <circle cx="50" cy="50" r="40" stroke="#0D6EFD" stroke-width="8" stroke-linecap="round" stroke-dasharray="48.8 14" transform="rotate(-35 50 50)"/>
@@ -32,8 +72,9 @@ export function postPath(slug: string): string {
   return `/blog/${encodeURIComponent(slug)}`;
 }
 
-export function absoluteUrl(path: string): string {
-  return `${SITE_ORIGIN}${path}`;
+export function absoluteUrl(path: string, origin: string = SITE_ORIGIN): string {
+  const base = PUBLIC_ORIGINS.has(origin) ? origin : SITE_ORIGIN;
+  return `${base}${path}`;
 }
 
 function blogLink(current: boolean): string {
@@ -51,10 +92,11 @@ export interface PageOptions {
   extraHead?: string;
   robots?: string;
   ogImage?: string;
+  origin?: string;
 }
 
 export function renderPage(options: PageOptions): string {
-  const canonical = options.canonicalPath ? absoluteUrl(options.canonicalPath) : "";
+  const canonical = options.canonicalPath ? absoluteUrl(options.canonicalPath, options.origin) : "";
   const title = escapeHtml(options.title);
   const description = escapeHtml(options.description);
   const blog = options.showBlogLink ? blogLink(Boolean(options.blogCurrent)) : "";
