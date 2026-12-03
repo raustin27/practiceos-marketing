@@ -1,8 +1,9 @@
 import { resilientCache, workerCache } from "./cache.ts";
 import { loadArticle, loadArticleList } from "./content.ts";
 import { injectBlogLinks } from "./layout.ts";
+import { canonicalHttpsRedirect, redirectResponse } from "./redirect.ts";
 import { renderBlogIndex, renderBlogPost, renderNotFound, renderSitemap, renderUnavailable } from "./render.ts";
-import { matchRoute } from "./routes.ts";
+import { matchRoute, type Route } from "./routes.ts";
 import type { Env } from "./types.ts";
 
 const HTML_HEADERS = {
@@ -29,6 +30,7 @@ function asHead(request: Request, response: Response): Response {
 async function renderHomepage(request: Request, env: Env, cache: ReturnType<typeof resilientCache>): Promise<Response> {
   const asset = await env.ASSETS.fetch(request);
   const type = asset.headers.get("content-type") ?? "";
+  if (asset.status >= 500) return html(renderBlogIndex(null), 200, "no-store");
   if (!asset.ok || !type.includes("text/html")) return asset;
 
   const original = await asset.text();
@@ -49,20 +51,28 @@ async function renderHomepage(request: Request, env: Env, cache: ReturnType<type
 
 const handler: ExportedHandler<Env> = {
   async fetch(request, env) {
-    const url = new URL(request.url);
-    const route = matchRoute(url.pathname);
-    const cache = resilientCache(workerCache());
-
-    if (route.type === "asset") return env.ASSETS.fetch(request);
-
-    if (request.method !== "GET" && request.method !== "HEAD") {
-      return new Response("Method not allowed", {
-        status: 405,
-        headers: { allow: "GET, HEAD", "content-type": "text/plain; charset=utf-8" },
-      });
-    }
-
+    let route: Route = { type: "blog" };
     try {
+      const redirectTo = canonicalHttpsRedirect(request);
+      if (redirectTo) return redirectResponse(redirectTo);
+
+      const url = new URL(request.url);
+      route = matchRoute(url.pathname);
+      const cache = resilientCache(workerCache());
+
+      if (route.type === "asset") {
+        const asset = await env.ASSETS.fetch(request);
+        if (asset.status >= 500) return html(renderBlogIndex(null), 200, "no-store");
+        return asset;
+      }
+
+      if (request.method !== "GET" && request.method !== "HEAD") {
+        return new Response("Method not allowed", {
+          status: 405,
+          headers: { allow: "GET, HEAD", "content-type": "text/plain; charset=utf-8" },
+        });
+      }
+
       if (route.type === "home") return asHead(request, await renderHomepage(request, env, cache));
 
       if (route.type === "blog") {
@@ -99,17 +109,14 @@ const handler: ExportedHandler<Env> = {
       return asHead(request, html(renderUnavailable(Boolean(articles?.length)), 200, "no-store"));
     } catch {
       if (route.type === "sitemap") {
-        return asHead(
-          request,
-          new Response(renderSitemap([]), {
-            status: 200,
-            headers: { "content-type": "application/xml; charset=utf-8", "cache-control": "no-store" },
-          }),
-        );
+        return new Response(renderSitemap([]), {
+          status: 200,
+          headers: { "content-type": "application/xml; charset=utf-8", "cache-control": "no-store" },
+        });
       }
       if (route.type === "home") {
         try {
-          return env.ASSETS.fetch(request);
+          return await env.ASSETS.fetch(request);
         } catch {
           return html(renderBlogIndex(null), 200, "no-store");
         }
