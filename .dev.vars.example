@@ -1,0 +1,3 @@
+# Copy to .dev.vars for `npm run dev`. Wrangler loads .dev.vars into the Worker.
+# Leave blank to preview the empty blog state.
+HEYCATCH_API_KEY=
