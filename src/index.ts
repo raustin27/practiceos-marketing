@@ -1,6 +1,6 @@
 import { resilientCache, workerCache } from "./cache.ts";
 import { loadArticle, loadArticleList } from "./content.ts";
-import { injectBlogLinks } from "./layout.ts";
+import { injectBlogLinks, publicOrigin } from "./layout.ts";
 import { canonicalHttpsRedirect, redirectResponse } from "./redirect.ts";
 import { renderBlogIndex, renderBlogPost, renderNotFound, renderSitemap, renderUnavailable } from "./render.ts";
 import { matchRoute, type Route } from "./routes.ts";
@@ -27,10 +27,15 @@ function asHead(request: Request, response: Response): Response {
   return new Response(null, { status: response.status, headers: response.headers });
 }
 
-async function renderHomepage(request: Request, env: Env, cache: ReturnType<typeof resilientCache>): Promise<Response> {
+async function renderHomepage(
+  request: Request,
+  env: Env,
+  cache: ReturnType<typeof resilientCache>,
+  origin: string,
+): Promise<Response> {
   const asset = await env.ASSETS.fetch(request);
   const type = asset.headers.get("content-type") ?? "";
-  if (asset.status >= 500) return html(renderBlogIndex(null), 200, "no-store");
+  if (asset.status >= 500) return html(renderBlogIndex(null, origin), 200, "no-store");
   if (!asset.ok || !type.includes("text/html")) return asset;
 
   const original = await asset.text();
@@ -51,6 +56,7 @@ async function renderHomepage(request: Request, env: Env, cache: ReturnType<type
 
 const handler: ExportedHandler<Env> = {
   async fetch(request, env) {
+    const origin = publicOrigin(request);
     let route: Route = { type: "blog" };
     try {
       const redirectTo = canonicalHttpsRedirect(request);
@@ -62,7 +68,7 @@ const handler: ExportedHandler<Env> = {
 
       if (route.type === "asset") {
         const asset = await env.ASSETS.fetch(request);
-        if (asset.status >= 500) return html(renderBlogIndex(null), 200, "no-store");
+        if (asset.status >= 500) return html(renderBlogIndex(null, origin), 200, "no-store");
         return asset;
       }
 
@@ -73,18 +79,19 @@ const handler: ExportedHandler<Env> = {
         });
       }
 
-      if (route.type === "home") return asHead(request, await renderHomepage(request, env, cache));
+      if (route.type === "home") return asHead(request, await renderHomepage(request, env, cache, origin));
 
       if (route.type === "blog") {
         const articles = await loadArticleList(env.HEYCATCH_API_KEY, cache);
-        return asHead(request, html(renderBlogIndex(articles), 200));
+        const cacheControl = articles && articles.length > 0 ? HTML_HEADERS["cache-control"] : "no-store";
+        return asHead(request, html(renderBlogIndex(articles, origin), 200, cacheControl));
       }
 
       if (route.type === "sitemap") {
         const articles = (await loadArticleList(env.HEYCATCH_API_KEY, cache)) ?? [];
         return asHead(
           request,
-          new Response(renderSitemap(articles), {
+          new Response(renderSitemap(articles, origin), {
             status: 200,
             headers: {
               "content-type": "application/xml; charset=utf-8",
@@ -100,16 +107,16 @@ const handler: ExportedHandler<Env> = {
       }
 
       const loaded = await loadArticle(route.slug, env.HEYCATCH_API_KEY, cache);
-      if (loaded.kind === "ok") return asHead(request, html(renderBlogPost(loaded.article), 200));
+      if (loaded.kind === "ok") return asHead(request, html(renderBlogPost(loaded.article, origin), 200));
       if (loaded.kind === "not-found") {
         const articles = await loadArticleList(env.HEYCATCH_API_KEY, cache);
-        return asHead(request, html(renderNotFound(Boolean(articles?.length)), 404, "public, max-age=60"));
+        return asHead(request, html(renderNotFound(Boolean(articles?.length)), 404, "no-store"));
       }
       const articles = await loadArticleList(env.HEYCATCH_API_KEY, cache);
       return asHead(request, html(renderUnavailable(Boolean(articles?.length)), 200, "no-store"));
     } catch {
       if (route.type === "sitemap") {
-        return new Response(renderSitemap([]), {
+        return new Response(renderSitemap([], origin), {
           status: 200,
           headers: { "content-type": "application/xml; charset=utf-8", "cache-control": "no-store" },
         });
@@ -118,10 +125,10 @@ const handler: ExportedHandler<Env> = {
         try {
           return await env.ASSETS.fetch(request);
         } catch {
-          return html(renderBlogIndex(null), 200, "no-store");
+          return html(renderBlogIndex(null, origin), 200, "no-store");
         }
       }
-      return html(renderBlogIndex(null), 200, "no-store");
+      return html(renderBlogIndex(null, origin), 200, "no-store");
     }
   },
 };

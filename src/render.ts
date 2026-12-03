@@ -1,4 +1,4 @@
-import { POST_CTA, absoluteUrl, postPath, renderPage } from "./layout.ts";
+import { POST_CTA, SITE_ORIGIN, absoluteUrl, isOwnedHost, postPath, renderPage } from "./layout.ts";
 import { escapeHtml, prepareContent } from "./sanitize.ts";
 import type { Article, ArticleSummary } from "./types.ts";
 
@@ -49,18 +49,26 @@ function articleAttrs(language: string): string {
   return attrs.join(" ");
 }
 
+function ownedUrl(value: unknown): boolean {
+  if (typeof value !== "string" || !value) return false;
+  try {
+    return isOwnedHost(new URL(value).hostname);
+  } catch {
+    return false;
+  }
+}
+
 export function jsonLdScript(jsonLd: Record<string, unknown> | null, canonical: string): string {
   if (!jsonLd || Object.keys(jsonLd).length === 0) return "";
   const data: Record<string, unknown> = { ...jsonLd };
-  if (!data.url) {
-    data.url = canonical;
-    data.mainEntityOfPage = canonical;
-  }
+  const urlMissing = typeof data.url !== "string" || data.url.length === 0;
+  if (urlMissing || ownedUrl(data.url)) data.url = canonical;
+  if (urlMissing || ownedUrl(data.mainEntityOfPage)) data.mainEntityOfPage = canonical;
   const serialized = JSON.stringify(data).replace(/</g, "\\u003c");
   return `<script type="application/ld+json">${serialized}</script>`;
 }
 
-export function renderBlogIndex(articles: ArticleSummary[] | null): string {
+export function renderBlogIndex(articles: ArticleSummary[] | null, origin: string = SITE_ORIGIN): string {
   const showBlogLink = Boolean(articles && articles.length > 0);
   let main: string;
   if (!articles || articles.length === 0) {
@@ -82,6 +90,7 @@ export function renderBlogIndex(articles: ArticleSummary[] | null): string {
     ogType: "website",
     showBlogLink,
     blogCurrent: true,
+    origin,
     body: `<main class="blog-page">
     <div class="blog-wrap">
       <h1 class="section-title">Blog</h1>
@@ -91,8 +100,8 @@ export function renderBlogIndex(articles: ArticleSummary[] | null): string {
   });
 }
 
-export function renderBlogPost(article: Article): string {
-  const canonical = absoluteUrl(postPath(article.slug));
+export function renderBlogPost(article: Article, origin: string = SITE_ORIGIN): string {
+  const canonical = absoluteUrl(postPath(article.slug), origin);
   const image = articleImage(article);
   const imageHtml = image ? `<img class="blog-hero" src="${escapeHtml(image)}" alt="" />` : "";
   const content = prepareContent(article.content_html);
@@ -114,6 +123,7 @@ export function renderBlogPost(article: Article): string {
     canonicalPath: postPath(article.slug),
     ogType: "article",
     showBlogLink: true,
+    origin,
     body,
     extraHead: jsonLdScript(article.jsonLd, canonical),
     ogImage: image ?? undefined,
@@ -156,12 +166,12 @@ export function renderUnavailable(showBlogLink = false): string {
   });
 }
 
-export function renderSitemap(articles: ArticleSummary[]): string {
+export function renderSitemap(articles: ArticleSummary[], origin: string = SITE_ORIGIN): string {
   const urls = [
-    { loc: absoluteUrl("/"), lastmod: "" },
-    { loc: absoluteUrl("/blog"), lastmod: "" },
+    { loc: absoluteUrl("/", origin), lastmod: "" },
+    { loc: absoluteUrl("/blog", origin), lastmod: "" },
     ...articles.map((article) => ({
-      loc: absoluteUrl(postPath(article.slug)),
+      loc: absoluteUrl(postPath(article.slug), origin),
       lastmod: lastmod(article.updated),
     })),
   ];

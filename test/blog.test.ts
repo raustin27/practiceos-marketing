@@ -1,14 +1,15 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { FRESH_MS, memoryCache, STALE_MS } from "../src/cache.ts";
+import { FRESH_MS, memoryCache, STALE_MS, type JsonCache } from "../src/cache.ts";
 import { loadArticle, loadArticleList } from "../src/content.ts";
 import { fetchAllArticles, fetchArticle, type FetchLike } from "../src/heycatch.ts";
-import { injectBlogLinks, SITE_ORIGIN } from "../src/layout.ts";
+import handler from "../src/index.ts";
+import { injectBlogLinks, PRO_ORIGIN, publicOrigin, SITE_ORIGIN } from "../src/layout.ts";
 import { formatDate, formatMeta, jsonLdScript, renderBlogIndex, renderBlogPost, renderNotFound, renderSitemap } from "../src/render.ts";
 import { matchRoute } from "../src/routes.ts";
 import { prepareContent, sanitizeHtml } from "../src/sanitize.ts";
-import type { Article, ArticleSummary } from "../src/types.ts";
+import type { Article, ArticleSummary, Env } from "../src/types.ts";
 
 const KEY = "hck_lv_test_key_should_not_leak";
 
@@ -131,14 +132,80 @@ test("rtl languages set dir and english does not add a lang attribute", () => {
   assert.equal(articleTag.includes("dir="), false);
 });
 
+function readJsonLd(script: string): Record<string, unknown> {
+  return JSON.parse(script.replace(/^<script type="application\/ld\+json">/, "").replace(/<\/script>$/, "")) as Record<string, unknown>;
+}
+
 test("json-ld gains the canonical url when the payload has none", () => {
   const canonical = `${SITE_ORIGIN}/blog/plan-a-practice`;
   const script = jsonLdScript({ "@type": "BlogPosting" }, canonical);
-  const data = JSON.parse(script.replace(/^<script type="application\/ld\+json">/, "").replace(/<\/script>$/, ""));
+  const data = readJsonLd(script);
   assert.equal(data.url, canonical);
   assert.equal(data.mainEntityOfPage, canonical);
   assert.equal(jsonLdScript({}, canonical), "");
   assert.equal(jsonLdScript(null, canonical), "");
+});
+
+test("json-ld urls on our hosts follow the request origin", () => {
+  const canonical = `${PRO_ORIGIN}/blog/plan-a-practice`;
+  const script = jsonLdScript(
+    {
+      "@type": "BlogPosting",
+      url: `${SITE_ORIGIN}/blog/plan-a-practice`,
+      mainEntityOfPage: "https://www.practiceos.pro/blog/plan-a-practice",
+    },
+    canonical,
+  );
+  const data = readJsonLd(script);
+  assert.equal(data.url, canonical);
+  assert.equal(data.mainEntityOfPage, canonical);
+
+  const external = readJsonLd(jsonLdScript({ "@type": "BlogPosting", url: "https://example.com/post" }, canonical));
+  assert.equal(external.url, "https://example.com/post");
+  assert.equal(external.mainEntityOfPage, undefined);
+});
+
+test("canonical, open graph, and sitemap use the request origin", () => {
+  const index = renderBlogIndex([summary()], PRO_ORIGIN);
+  assert.match(index, /<link rel="canonical" href="https:\/\/practiceos\.pro\/blog"/);
+  assert.match(index, /<meta property="og:url" content="https:\/\/practiceos\.pro\/blog"/);
+
+  const post = renderBlogPost(article(), PRO_ORIGIN);
+  assert.match(post, /<link rel="canonical" href="https:\/\/practiceos\.pro\/blog\/plan-a-practice"/);
+  assert.match(post, /<meta property="og:url" content="https:\/\/practiceos\.pro\/blog\/plan-a-practice"/);
+  assert.equal(readJsonLd(post.match(/<script type="application\/ld\+json">[\s\S]*?<\/script>/)?.[0] ?? "").url, `${PRO_ORIGIN}/blog/plan-a-practice`);
+
+  const xml = renderSitemap([summary()], PRO_ORIGIN);
+  assert.match(xml, /<loc>https:\/\/practiceos\.pro\/<\/loc>/);
+  assert.match(xml, /<loc>https:\/\/practiceos\.pro\/blog<\/loc>/);
+  assert.match(xml, /<loc>https:\/\/practiceos\.pro\/blog\/plan-a-practice<\/loc>/);
+  assert.equal(xml.includes("practiceos.info"), false);
+
+  const rejected = renderSitemap([summary()], "https://evil.example");
+  assert.match(rejected, /<loc>https:\/\/www\.practiceos\.info\/blog\/plan-a-practice<\/loc>/);
+  assert.equal(rejected.includes("evil.example"), false);
+});
+
+test("public origin follows an allow-listed host", () => {
+  const info = SITE_ORIGIN;
+  const pro = PRO_ORIGIN;
+  const cases: Array<[string, Record<string, string> | undefined, string]> = [
+    ["https://practiceos.pro/blog", undefined, pro],
+    ["https://www.practiceos.pro/blog/", undefined, pro],
+    ["https://www.practiceos.info/blog", undefined, info],
+    ["https://practiceos.info/blog", undefined, info],
+    ["https://localhost:8787/blog", undefined, info],
+    ["https://practiceos-marketing.workers.dev/blog", { host: "practiceos-marketing.workers.dev" }, info],
+    ["https://www.practiceos.info/blog", { "x-forwarded-host": "practiceos.pro", host: "www.practiceos.info" }, pro],
+    ["https://www.practiceos.info/sitemap.xml", { "x-forwarded-host": "www.practiceos.pro:443", host: "www.practiceos.info" }, pro],
+    ["https://www.practiceos.info/blog", { "x-forwarded-host": "PracticeOS.pro.", host: "www.practiceos.info" }, pro],
+    ["https://example.test/blog", { "x-forwarded-host": "not-pro.example", host: "practiceos.pro" }, pro],
+    ["https://www.practiceos.info/blog", { "x-forwarded-host": "evil.example, practiceos.pro", host: "www.practiceos.info" }, info],
+    ["https://www.practiceos.info/blog", { "x-forwarded-host": "practiceos.pro, evil.example" }, pro],
+  ];
+  for (const [url, headers, expected] of cases) {
+    assert.equal(publicOrigin(new Request(url, headers ? { headers } : undefined)), expected, `${url} ${JSON.stringify(headers ?? {})}`);
+  }
 });
 
 test("unknown slug is a not-found page", () => {
@@ -320,4 +387,198 @@ test("a published article is cached and a 404 does not revive it", async () => {
   now += FRESH_MS + 5;
   const removed = await loadArticle("plan-a-practice", KEY, expired, fetchImpl);
   assert.equal(removed.kind, "not-found");
+});
+
+test("an empty article list is fetched again and never stored", async () => {
+  let now = 1_000;
+  let calls = 0;
+  const cache = memoryCache(() => now);
+  const fetchImpl: FetchLike = async (input) => {
+    calls += 1;
+    const url = new URL(input);
+    assert.equal(url.origin, "https://api.heycatch.ai");
+    assert.equal(url.pathname, "/v1/articles");
+    assert.equal(url.searchParams.get("key"), KEY);
+    if (calls < 3) return jsonResponse({ articles: [], total: 0, limit: 50, offset: 0 });
+    return jsonResponse({ articles: [summary()], total: 1, limit: 50, offset: 0 });
+  };
+
+  assert.deepEqual(await loadArticleList(KEY, cache, fetchImpl), []);
+  now += FRESH_MS - 1;
+  assert.deepEqual(await loadArticleList(KEY, cache, fetchImpl), []);
+  assert.equal(calls, 2);
+  assert.equal(await cache.get("articles:list"), null);
+
+  const published = await loadArticleList(KEY, cache, fetchImpl);
+  assert.equal(published?.length, 1);
+  assert.equal(calls, 3);
+  now += 1_000;
+  assert.equal((await loadArticleList(KEY, cache, fetchImpl))?.length, 1);
+  assert.equal(calls, 3);
+});
+
+test("a cached empty list is not served", async () => {
+  let sets = 0;
+  const cache: JsonCache = {
+    async get(key) {
+      return key === "articles:list" ? "[]" : null;
+    },
+    async getStale(key) {
+      return key === "articles:list" ? "[]" : null;
+    },
+    async set() {
+      sets += 1;
+    },
+  };
+  let calls = 0;
+  const fetchImpl: FetchLike = async () => {
+    calls += 1;
+    return jsonResponse({ articles: [], total: 0, limit: 50, offset: 0 });
+  };
+  assert.deepEqual(await loadArticleList(KEY, cache, fetchImpl), []);
+  assert.equal(calls, 1);
+  assert.equal(sets, 0);
+});
+
+test("memory cache does not store an empty list", async () => {
+  const cache = memoryCache();
+  await cache.set("articles:list", "[]");
+  await cache.set("articles:list", "[\n]");
+  assert.equal(await cache.get("articles:list"), null);
+  assert.equal(await cache.getStale("articles:list"), null);
+  await cache.set("articles:list", JSON.stringify([summary()]));
+  assert.match((await cache.get("articles:list")) ?? "", /plan-a-practice/);
+  await cache.set("articles:list", "[]");
+  assert.match((await cache.get("articles:list")) ?? "", /plan-a-practice/);
+});
+
+test("a post 404 is not cached", async () => {
+  const cache = memoryCache();
+  const sets: string[] = [];
+  const recording: JsonCache = {
+    get: (key) => cache.get(key),
+    getStale: (key) => cache.getStale(key),
+    set: async (key, value) => {
+      sets.push(key);
+      await cache.set(key, value);
+    },
+  };
+  let calls = 0;
+  const fetchImpl: FetchLike = async () => {
+    calls += 1;
+    if (calls < 3) return jsonResponse({ error: "missing" }, 404);
+    return jsonResponse({ article: article() });
+  };
+  assert.equal((await loadArticle("plan-a-practice", KEY, recording, fetchImpl)).kind, "not-found");
+  assert.equal((await loadArticle("plan-a-practice", KEY, recording, fetchImpl)).kind, "not-found");
+  assert.equal(calls, 2);
+  assert.deepEqual(sets, []);
+  assert.equal((await loadArticle("plan-a-practice", KEY, recording, fetchImpl)).kind, "ok");
+  assert.equal(calls, 3);
+  assert.deepEqual(sets, ["articles:slug:plan-a-practice"]);
+});
+
+async function withFetch<T>(fetchImpl: FetchLike, run: () => Promise<T>): Promise<T> {
+  const previous = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    return fetchImpl(url, init);
+  }) as typeof fetch;
+  try {
+    return await run();
+  } finally {
+    globalThis.fetch = previous;
+  }
+}
+
+test.describe("blog handler", { concurrency: 1 }, () => {
+  test("/blog/ serves the index and does not cache the empty state", async () => {
+    const env = {} as Env;
+    const response = await handler.fetch(new Request("https://www.practiceos.info/blog/"), env);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("cache-control"), "no-store");
+    const body = await response.text();
+    assert.match(body, /No articles yet/);
+    assert.match(body, /<link rel="canonical" href="https:\/\/www\.practiceos\.info\/blog"/);
+
+    const pro = await handler.fetch(new Request("https://www.practiceos.pro/blog/"), env);
+    assert.equal(pro.status, 200);
+    assert.equal(pro.headers.get("cache-control"), "no-store");
+    assert.match(await pro.text(), /<link rel="canonical" href="https:\/\/practiceos\.pro\/blog"/);
+
+    const head = await handler.fetch(new Request("https://practiceos.pro/blog/", { method: "HEAD" }), env);
+    assert.equal(head.status, 200);
+    assert.equal(await head.text(), "");
+    assert.equal(head.headers.get("cache-control"), "no-store");
+    assert.match(head.headers.get("content-type") ?? "", /text\/html/);
+  });
+
+  test("sitemap on the pro host uses that origin", async () => {
+    const response = await handler.fetch(new Request("https://practiceos.pro/sitemap.xml"), {} as Env);
+    assert.equal(response.status, 200);
+    const xml = await response.text();
+    assert.match(xml, /<loc>https:\/\/practiceos\.pro\/<\/loc>/);
+    assert.match(xml, /<loc>https:\/\/practiceos\.pro\/blog<\/loc>/);
+    assert.equal(xml.includes("practiceos.info"), false);
+  });
+
+  test("a forwarded pro host rewrites blog urls and keeps the article cache", async () => {
+    await withFetch(async (input) => {
+      const url = new URL(input);
+      assert.equal(url.origin, "https://api.heycatch.ai");
+      assert.equal(url.searchParams.get("key"), KEY);
+      if (url.pathname === "/v1/articles") {
+        return jsonResponse({ articles: [summary()], total: 1, limit: 50, offset: 0 });
+      }
+      if (url.pathname === "/v1/articles/plan-a-practice") return jsonResponse({ article: article() });
+      return jsonResponse({ error: "missing" }, 404);
+    }, async () => {
+      const headers = { "x-forwarded-host": "practiceos.pro", host: "www.practiceos.info" };
+      const env = { HEYCATCH_API_KEY: KEY } as Env;
+
+      const index = await handler.fetch(new Request("https://www.practiceos.info/blog/", { headers }), env);
+      assert.equal(index.status, 200);
+      assert.equal(index.headers.get("cache-control"), "public, max-age=120");
+      const indexHtml = await index.text();
+      assert.match(indexHtml, /How to plan a practice/);
+      assert.match(indexHtml, /<link rel="canonical" href="https:\/\/practiceos\.pro\/blog"/);
+      assert.match(indexHtml, /<meta property="og:url" content="https:\/\/practiceos\.pro\/blog"/);
+
+      const sitemap = await handler.fetch(new Request("https://www.practiceos.info/sitemap.xml", { headers }), env);
+      const xml = await sitemap.text();
+      assert.match(xml, /<loc>https:\/\/practiceos\.pro\/blog\/plan-a-practice<\/loc><lastmod>2026-10-15<\/lastmod>/);
+      assert.equal(xml.includes("practiceos.info"), false);
+
+      const post = await handler.fetch(new Request("https://www.practiceos.info/blog/plan-a-practice", { headers }), env);
+      assert.equal(post.status, 200);
+      assert.equal(post.headers.get("cache-control"), "public, max-age=120");
+      const postHtml = await post.text();
+      assert.match(postHtml, /<link rel="canonical" href="https:\/\/practiceos\.pro\/blog\/plan-a-practice"/);
+      assert.match(postHtml, /<meta property="og:url" content="https:\/\/practiceos\.pro\/blog\/plan-a-practice"/);
+      const script = postHtml.match(/<script type="application\/ld\+json">[\s\S]*?<\/script>/)?.[0] ?? "";
+      assert.equal(readJsonLd(script).url, `${PRO_ORIGIN}/blog/plan-a-practice`);
+      assert.equal(readJsonLd(script).mainEntityOfPage, `${PRO_ORIGIN}/blog/plan-a-practice`);
+
+      const missing = await handler.fetch(new Request("https://www.practiceos.info/blog/not-published", { headers }), env);
+      assert.equal(missing.status, 404);
+      assert.equal(missing.headers.get("cache-control"), "no-store");
+      const again = await handler.fetch(new Request("https://www.practiceos.info/blog/not-published", { headers }), env);
+      assert.equal(again.status, 404);
+      assert.equal(again.headers.get("cache-control"), "no-store");
+    });
+  });
+
+  test("a forwarded host outside the allow list cannot set the sitemap origin", async () => {
+    await withFetch(async () => jsonResponse({ articles: [summary()], total: 1, limit: 50, offset: 0 }), async () => {
+      const response = await handler.fetch(
+        new Request("https://www.practiceos.info/sitemap.xml", {
+          headers: { "x-forwarded-host": "evil.example", host: "www.practiceos.info" },
+        }),
+        { HEYCATCH_API_KEY: KEY } as Env,
+      );
+      const xml = await response.text();
+      assert.match(xml, /<loc>https:\/\/www\.practiceos\.info\/blog\/plan-a-practice<\/loc>/);
+      assert.equal(xml.includes("evil.example"), false);
+    });
+  });
 });

@@ -11,22 +11,28 @@ export interface JsonCache {
 
 type Entry = { value: string; storedAt: number };
 
+/** JSON.stringify([]) — an empty article list must not be stored or replayed. */
+function isEmptyList(value: string): boolean {
+  return value.replace(/\s/g, "") === "[]";
+}
+
 export function memoryCache(now: () => number = Date.now): JsonCache {
   const store = new Map<string, Entry>();
   return {
     async get(key) {
       const entry = store.get(key);
-      if (!entry) return null;
+      if (!entry || isEmptyList(entry.value)) return null;
       if (now() - entry.storedAt >= FRESH_MS) return null;
       return entry.value;
     },
     async getStale(key) {
       const entry = store.get(key);
-      if (!entry) return null;
+      if (!entry || isEmptyList(entry.value)) return null;
       if (now() - entry.storedAt >= STALE_MS) return null;
       return entry.value;
     },
     async set(key, value) {
+      if (isEmptyList(value)) return;
       store.set(key, { value, storedAt: now() });
     },
   };
@@ -49,17 +55,18 @@ export function workerCache(): JsonCache {
   return {
     async get(key) {
       const entry = await read(key);
-      if (!entry) return null;
+      if (!entry || isEmptyList(entry.value)) return null;
       if (Date.now() - entry.storedAt >= FRESH_MS) return null;
       return entry.value;
     },
     async getStale(key) {
       const entry = await read(key);
-      if (!entry) return null;
+      if (!entry || isEmptyList(entry.value)) return null;
       if (Date.now() - entry.storedAt >= STALE_MS) return null;
       return entry.value;
     },
     async set(key, value) {
+      if (isEmptyList(value)) return;
       const body = JSON.stringify({ storedAt: Date.now(), value } satisfies Entry);
       await caches.default.put(
         cacheRequest(key),
