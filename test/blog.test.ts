@@ -5,7 +5,7 @@ import { FRESH_MS, memoryCache, STALE_MS, type JsonCache } from "../src/cache.ts
 import { loadArticle, loadArticleList } from "../src/content.ts";
 import { fetchAllArticles, fetchArticle, type FetchLike } from "../src/heycatch.ts";
 import handler from "../src/index.ts";
-import { GOOGLE_TAG, injectBlogLinks, PRO_ORIGIN, publicOrigin, SITE_ORIGIN } from "../src/layout.ts";
+import { GOOGLE_TAG, HEYCATCH_TAG, injectBlogLinks, PRO_ORIGIN, publicOrigin, SITE_ORIGIN } from "../src/layout.ts";
 import { formatDate, formatMeta, jsonLdScript, renderBlogIndex, renderBlogPost, renderNotFound, renderSitemap, renderUnavailable } from "../src/render.ts";
 import { matchRoute } from "../src/routes.ts";
 import { prepareContent, sanitizeHtml } from "../src/sanitize.ts";
@@ -241,6 +241,43 @@ test("google tag is once, immediately after the opening head tag", () => {
   const xml = renderSitemap([summary()]);
   assert.equal(xml.includes("GTM-5FKPDRSF"), false);
   assert.equal(xml.includes("googletagmanager"), false);
+});
+
+test("heycatch tag is the pinned no-build init for this landing site", () => {
+  assert.match(HEYCATCH_TAG, /^<script type="module">/);
+  assert.match(HEYCATCH_TAG, /from "https:\/\/esm\.sh\/@heycatch\/sdk@0\.8\.5"/);
+  assert.match(HEYCATCH_TAG, /projectKey: "hck_pk_M4zroAL5H29L3WMUWf7NaiPJm7iPPUq6"/);
+  assert.match(HEYCATCH_TAG, /site: "landing"/);
+  assert.match(HEYCATCH_TAG, /requestBatching: false/);
+  assert.match(HEYCATCH_TAG, /framework: "web"/);
+  assert.match(HEYCATCH_TAG, /agent: "cursor"/);
+  assert.equal(HEYCATCH_TAG.includes("frameworkVersion"), false);
+  assert.equal(HEYCATCH_TAG.includes("apiHost"), false);
+  assert.equal(HEYCATCH_TAG.includes("typeof window"), false);
+  assert.equal(HEYCATCH_TAG.includes("import("), false);
+});
+
+test("heycatch tag is once, directly after the google tag, on every html page", () => {
+  const home = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
+  for (const html of [
+    home,
+    injectBlogLinks(home),
+    renderBlogIndex([summary()]),
+    renderBlogIndex([]),
+    renderBlogIndex(null),
+    renderBlogPost(article()),
+    renderNotFound(true),
+    renderNotFound(false),
+    renderUnavailable(true),
+    renderUnavailable(false),
+  ]) {
+    assert.equal(html.split(HEYCATCH_TAG).length, 2);
+    assert.equal(html.includes(`${GOOGLE_TAG}\n${HEYCATCH_TAG}`), true);
+  }
+  const xml = renderSitemap([summary()]);
+  assert.equal(xml.includes(HEYCATCH_TAG), false);
+  assert.equal(xml.includes("esm.sh"), false);
+  assert.equal(xml.includes("hck_pk_"), false);
 });
 
 test("sitemap lists the blog and every post", () => {

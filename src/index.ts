@@ -1,7 +1,7 @@
 import { resilientCache, workerCache } from "./cache.ts";
 import { loadArticle, loadArticleList } from "./content.ts";
 import { injectBlogLinks, publicOrigin } from "./layout.ts";
-import { canonicalHttpsRedirect, redirectResponse } from "./redirect.ts";
+import { canonicalHttpsRedirect, heycatchShortLinkLocation, redirectResponse, temporaryRedirect } from "./redirect.ts";
 import { renderBlogIndex, renderBlogPost, renderNotFound, renderSitemap, renderUnavailable } from "./render.ts";
 import { matchRoute, type Route } from "./routes.ts";
 import type { Env } from "./types.ts";
@@ -63,6 +63,9 @@ const handler: ExportedHandler<Env> = {
       if (redirectTo) return redirectResponse(redirectTo);
 
       const url = new URL(request.url);
+      const shortLink = heycatchShortLinkLocation(url.pathname);
+      if (shortLink) return temporaryRedirect(shortLink);
+
       route = matchRoute(url.pathname);
       const cache = resilientCache(workerCache());
 
