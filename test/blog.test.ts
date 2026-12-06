@@ -5,8 +5,8 @@ import { FRESH_MS, memoryCache, STALE_MS, type JsonCache } from "../src/cache.ts
 import { loadArticle, loadArticleList } from "../src/content.ts";
 import { fetchAllArticles, fetchArticle, type FetchLike } from "../src/heycatch.ts";
 import handler from "../src/index.ts";
-import { injectBlogLinks, PRO_ORIGIN, publicOrigin, SITE_ORIGIN } from "../src/layout.ts";
-import { formatDate, formatMeta, jsonLdScript, renderBlogIndex, renderBlogPost, renderNotFound, renderSitemap } from "../src/render.ts";
+import { GOOGLE_TAG, injectBlogLinks, PRO_ORIGIN, publicOrigin, SITE_ORIGIN } from "../src/layout.ts";
+import { formatDate, formatMeta, jsonLdScript, renderBlogIndex, renderBlogPost, renderNotFound, renderSitemap, renderUnavailable } from "../src/render.ts";
 import { matchRoute } from "../src/routes.ts";
 import { prepareContent, sanitizeHtml } from "../src/sanitize.ts";
 import type { Article, ArticleSummary, Env } from "../src/types.ts";
@@ -213,6 +213,34 @@ test("unknown slug is a not-found page", () => {
   assert.match(html, /Page not found/);
   assert.match(html, /noindex/);
   assert.match(html, /href="\/blog"/);
+});
+
+function assertGoogleTagOnce(html: string): void {
+  const head = html.indexOf("<head>");
+  assert.equal(html.slice(head, head + "<head>\n".length + GOOGLE_TAG.length), `<head>\n${GOOGLE_TAG}`);
+  assert.equal(html.split(GOOGLE_TAG).length, 2);
+  assert.equal(html.match(/GTM-5FKPDRSF/g)?.length, 1);
+}
+
+test("google tag is once, immediately after the opening head tag", () => {
+  const home = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
+  for (const html of [
+    home,
+    injectBlogLinks(home),
+    renderBlogIndex([summary()]),
+    renderBlogIndex([]),
+    renderBlogIndex(null),
+    renderBlogPost(article()),
+    renderNotFound(true),
+    renderNotFound(false),
+    renderUnavailable(true),
+    renderUnavailable(false),
+  ]) {
+    assertGoogleTagOnce(html);
+  }
+  const xml = renderSitemap([summary()]);
+  assert.equal(xml.includes("GTM-5FKPDRSF"), false);
+  assert.equal(xml.includes("googletagmanager"), false);
 });
 
 test("sitemap lists the blog and every post", () => {
