@@ -68,6 +68,14 @@ const FOOTER_LOGO = `<svg width="24" height="24" viewBox="0 0 100 100" fill="non
 
 export const SIGNUP_URL = "https://practiceos.pro/signup";
 
+/** Site owner's Google tag. Inserted once, immediately after `<head>`, by renderPage. */
+export const GOOGLE_TAG = `<script async src="https://www.googletagmanager.com/gtm.js?id=GTM-5FKPDRSF"></script>
+<script>
+  window.dataLayer = window.dataLayer || [];
+  function gtag(){dataLayer.push(arguments);}
+  gtag('js', new Date());
+</script>`;
+
 export function postPath(slug: string): string {
   return `/blog/${encodeURIComponent(slug)}`;
 }
@@ -109,6 +117,7 @@ export function renderPage(options: PageOptions): string {
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
+${GOOGLE_TAG}
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>${title}</title>
