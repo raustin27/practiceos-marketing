@@ -53,3 +53,21 @@ export function redirectResponse(location: string): Response {
     },
   });
 }
+
+/** HeyCatch reserves /a–/z and /0–/9. The campaign query is the attribution. */
+const HEYCATCH_SHORT_LINK = /^\/[a-z0-9]$/;
+
+export function heycatchShortLinkLocation(pathname: string): string | null {
+  if (!HEYCATCH_SHORT_LINK.test(pathname)) return null;
+  return `/?utm_source=heycatch&utm_campaign=${pathname.slice(1)}`;
+}
+
+export function temporaryRedirect(location: string): Response {
+  return new Response(null, {
+    status: 302,
+    headers: {
+      location,
+      "cache-control": "public, max-age=3600",
+    },
+  });
+}

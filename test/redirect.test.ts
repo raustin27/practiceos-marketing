@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import handler from "../src/index.ts";
-import { canonicalHttpsRedirect } from "../src/redirect.ts";
+import { canonicalHttpsRedirect, heycatchShortLinkLocation } from "../src/redirect.ts";
 
 function request(url: string, headers: Record<string, string> = {}): Request {
   return new Request(url, { headers });
@@ -43,6 +43,33 @@ test("edge scheme headers redirect when the worker URL was already rewritten to 
     "CF-Visitor": '{"scheme":"http"}',
   });
   assert.equal(canonicalHttpsRedirect(httpsVisitor), null);
+});
+
+test("heycatch short links redirect with the campaign query", async () => {
+  for (const campaign of "abcdefghijklmnopqrstuvwxyz0123456789") {
+    assert.equal(heycatchShortLinkLocation(`/${campaign}`), `/?utm_source=heycatch&utm_campaign=${campaign}`);
+  }
+  for (const path of ["/X", "/ab", "/a/", "/blog", "/", "/sitemap.xml", "/site.css", ""]) {
+    assert.equal(heycatchShortLinkLocation(path), null, path);
+  }
+
+  const response = await handler.fetch(request("https://www.practiceos.info/x"), {} as never);
+  assert.equal(response.status, 302);
+  assert.equal(response.headers.get("location"), "/?utm_source=heycatch&utm_campaign=x");
+  assert.equal(await response.text(), "");
+
+  const head = await handler.fetch(new Request("https://practiceos.pro/7", { method: "HEAD" }), {} as never);
+  assert.equal(head.status, 302);
+  assert.equal(head.headers.get("location"), "/?utm_source=heycatch&utm_campaign=7");
+  assert.equal(await head.text(), "");
+
+  const httpFirst = await handler.fetch(request("http://practiceos.info/x?extra=1"), {} as never);
+  assert.equal(httpFirst.status, 301);
+  assert.equal(httpFirst.headers.get("location"), "https://www.practiceos.info/x?extra=1");
+
+  const withQuery = await handler.fetch(request("https://www.practiceos.info/x?extra=1"), {} as never);
+  assert.equal(withQuery.status, 302);
+  assert.equal(withQuery.headers.get("location"), "/?utm_source=heycatch&utm_campaign=x");
 });
 
 test("the worker answers plain http with a 301 and a body", async () => {

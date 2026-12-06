@@ -76,6 +76,25 @@ export const GOOGLE_TAG = `<script async src="https://www.googletagmanager.com/g
   gtag('js', new Date());
 </script>`;
 
+/**
+ * HeyCatch analytics for this marketing site. There is no client bundler, so
+ * the tag is an inline module pinned to the latest stable SDK (0.8.5).
+ * Inserted once, directly after GOOGLE_TAG, on every HTML page.
+ */
+export const HEYCATCH_TAG = `<script type="module">
+import { analytics } from "https://esm.sh/@heycatch/sdk@0.8.5";
+
+analytics.init({
+  projectKey: "hck_pk_M4zroAL5H29L3WMUWf7NaiPJm7iPPUq6",
+  site: "landing",
+  requestBatching: false,
+  install: {
+    framework: "web",
+    agent: "cursor",
+  },
+});
+</script>`;
+
 export function postPath(slug: string): string {
   return `/blog/${encodeURIComponent(slug)}`;
 }
@@ -118,6 +137,7 @@ export function renderPage(options: PageOptions): string {
 <html lang="en">
 <head>
 ${GOOGLE_TAG}
+${HEYCATCH_TAG}
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>${title}</title>
